@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""
+Git Working Time Estimator
+
+This script estimates the amount of time a student has spent working in a git repository
+by analyzing commit timestamps and grouping them into working sessions.
+"""
+
+import os
+import sys
+import subprocess
+import argparse
+from datetime import datetime, timedelta
+from typing import List, Tuple
+
+
+def is_git_repository(path: str) -> bool:
+    try:
+        result = subprocess.run(
+            ['git', 'rev-parse', '--git-dir'],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        return True
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return False
+
+# get all commit timestamps from the repo, sorted chronologically
+def get_commit_timestamps(repo_path: str) -> List[datetime]:
+    try:
+        # Get commit timestamps in ISO format
+        result = subprocess.run(
+            ['git', 'log', '--all', '--format=%cI', '--reverse'],
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        
+        timestamps = []
+        for line in result.stdout.strip().split('\n'):
+            if line:
+                # Parse ISO format timestamp
+                timestamp = datetime.fromisoformat(line.replace('Z', '+00:00'))
+                timestamps.append(timestamp)
+        
+        return timestamps
+    except subprocess.CalledProcessError as e:
+        print(f"Error getting commit history: {e}")
+        return []
+
+
+def calculate_working_sessions(timestamps: List[datetime], session_gap_minutes: int) -> List[Tuple[datetime, datetime, timedelta]]:
+    """
+    Calculate working sessions based on commit timestamps.
+    
+    Args:
+        timestamps: List of commit timestamps
+        session_gap_minutes: Minutes between commits to consider a new session
+    
+    Returns:
+        List of tuples (session_start, session_end, session_duration)
+    """
+    if not timestamps:
+        return []
+    
+    sessions = []
+    session_gap = timedelta(minutes=session_gap_minutes)
+    
+    session_start = timestamps[0]
+    session_end = timestamps[0]
+    
+    for i in range(1, len(timestamps)):
+        current_commit = timestamps[i]
+        time_since_last = current_commit - timestamps[i-1]
+        
+        if time_since_last <= session_gap:
+            # Continue current session
+            session_end = current_commit
+        else:
+            # End current session and start new one
+            session_duration = session_end - session_start
+            sessions.append((session_start, session_end, session_duration))
+            
+            session_start = current_commit
+            session_end = current_commit
+    
+    # Add the final session
+    session_duration = session_end - session_start
+    sessions.append((session_start, session_end, session_duration))
+    
+    return sessions
+
+# format time change as hours : minutes
+def format_duration(duration: timedelta) -> str:
+    total_seconds = int(duration.total_seconds())
+    hours = total_seconds // 3600
+    minutes = (total_seconds % 3600) // 60
+    
+    if hours > 0:
+        return f"{hours}h {minutes}m"
+    else:
+        return f"{minutes}m"
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Estimate working time in a git repository by analyzing commit patterns"
+    )
+    parser.add_argument(
+        "repository_path",
+        help="Path to the git repository directory"
+    )
+    parser.add_argument(
+        "session_gap",
+        type=int,
+        nargs='?',
+        default=30,
+        help="Minutes between commits to consider a new working session (default: 30)"
+    )
+    parser.add_argument(
+        "--verbose", "-v",
+        action="store_true",
+        help="Show detailed session information"
+    )
+    
+    args = parser.parse_args()
+    
+    # Validate repository path
+    if not os.path.exists(args.repository_path):
+        print(f"Error: Path '{args.repository_path}' does not exist.")
+        sys.exit(1)
+    
+    if not os.path.isdir(args.repository_path):
+        print(f"Error: Path '{args.repository_path}' is not a directory.")
+        sys.exit(1)
+    
+    if not is_git_repository(args.repository_path):
+        print(f"Error: Path '{args.repository_path}' is not a git repository.")
+        sys.exit(1)
+    
+    # Get commit timestamps
+    print(f"Analyzing git repository: {os.path.abspath(args.repository_path)}")
+    print(f"Session gap threshold: {args.session_gap} minutes")
+    print()
+    
+    timestamps = get_commit_timestamps(args.repository_path)
+    
+    if not timestamps:
+        print("No commits found in the repository.")
+        sys.exit(0)
+    
+    print(f"Found {len(timestamps)} commits")
+    
+    # Calculate working sessions
+    sessions = calculate_working_sessions(timestamps, args.session_gap)
+    
+    if not sessions:
+        print("No working sessions could be calculated.")
+        sys.exit(0)
+    
+    # Calculate total time
+    total_time = sum((session[2] for session in sessions), timedelta())
+    
+    # Display results
+    print(f"\nWorking Sessions Analysis:")
+    print(f"Number of sessions: {len(sessions)}")
+    print(f"Total estimated working time: {format_duration(total_time)}")
+    
+    if args.verbose:
+        print(f"\nDetailed Sessions:")
+        print("-" * 80)
+        for i, (start, end, duration) in enumerate(sessions, 1):
+            print(f"Session {i:2d}: {start.strftime('%Y-%m-%d %H:%M')} - {end.strftime('%Y-%m-%d %H:%M')} ({format_duration(duration)})")
+    
+    # Additional statistics
+    if len(sessions) > 1:
+        avg_session = total_time / len(sessions)
+        longest_session = max(sessions, key=lambda x: x[2])
+        
+        print(f"\nStatistics:")
+        print(f"Average session length: {format_duration(avg_session)}")
+        print(f"Longest session: {format_duration(longest_session[2])} on {longest_session[0].strftime('%Y-%m-%d')}")
+        
+        # Time span analysis
+        first_commit = timestamps[0]
+        last_commit = timestamps[-1]
+        total_span = last_commit - first_commit
+        
+        if total_span.days > 0:
+            print(f"Repository activity span: {total_span.days} days")
+            avg_daily = total_time / (total_span.days + 1)
+            print(f"Average daily working time: {format_duration(avg_daily)}")
+
+
+if __name__ == "__main__":
+    main()
